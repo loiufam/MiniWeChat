@@ -22,6 +22,7 @@ const (
 	EventMessageRecalled     = "message.recalled"
 	EventFriendRequestNew    = "friend.request.new"
 	EventFriendRequestAgreed = "friend.request.agreed"
+	EventFriendDeleted       = "friend.deleted"
 	EventGroupEvent          = "group.event"
 	EventError               = "error"
 )

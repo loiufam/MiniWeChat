@@ -8,6 +8,8 @@ export const ErrCode = {
   UsernameExists: 40901,
   AlreadyFriend: 40902,
   DuplicateMessage: 40903,
+  NotFriend: 40904,
+  NotConversationMember: 40905,
   RateLimited: 42901,
   Internal: 50000,
 } as const

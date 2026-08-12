@@ -12,10 +12,22 @@ import (
 	"miniwechat/server/internal/config"
 	"miniwechat/server/internal/gateway"
 	"miniwechat/server/internal/modules/auth"
+	"miniwechat/server/internal/modules/conversation"
+	"miniwechat/server/internal/modules/friend"
+	"miniwechat/server/internal/modules/message"
 	"miniwechat/server/internal/modules/user"
 	"miniwechat/server/internal/pkg/middleware"
 	"miniwechat/server/internal/pkg/response"
 )
+
+// pusherAdapter 将 Hub 适配为业务模块的 Pusher 接口
+type pusherAdapter struct {
+	hub *gateway.Hub
+}
+
+func (p *pusherAdapter) SendToUser(userID uint64, event string, data any) {
+	p.hub.SendToUser(userID, gateway.NewEnvelope(event, data))
+}
 
 func New(lg *zap.Logger, db *gorm.DB, rdb *redis.Client, hub *gateway.Hub, cfg *config.Config) *gin.Engine {
 	r := gin.New()
@@ -29,12 +41,20 @@ func New(lg *zap.Logger, db *gorm.DB, rdb *redis.Client, hub *gateway.Hub, cfg *
 	auth.NewHandler(authSvc, rdb).RegisterRoutes(api)
 
 	// 需鉴权：业务接口
+	pusher := &pusherAdapter{hub: hub}
+	convSvc := conversation.NewService(db)
+	msgSvc := message.NewService(db, rdb)
+	friendSvc := friend.NewService(db, pusher, hub.IsOnline)
+
 	authed := api.Group("", middleware.Auth(cfg.JWT.Secret))
 	user.NewHandler(user.NewService(db)).RegisterRoutes(authed)
-	// TODO(M2+): friend/group/message/conversation/file 路由
+	friend.NewHandler(friendSvc).RegisterRoutes(authed)
+	message.NewHandler(msgSvc, convSvc, pusher).RegisterRoutes(authed)
+	// TODO(M3+): group/file 路由
 
-	// WebSocket 网关（token 鉴权 + 在线状态）
+	// WebSocket 网关（token 鉴权 + 在线状态 + 消息事件）
 	wsServer := gateway.NewServer(hub, lg, db, rdb, cfg.JWT.Secret)
+	message.NewWsHandler(msgSvc, convSvc, hub, rdb, lg).Bind(wsServer)
 	r.GET("/ws", wsServer.HandleWS)
 
 	return r

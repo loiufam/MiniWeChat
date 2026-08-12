@@ -1,4 +1,11 @@
-import { ErrCode, type UserInfo } from '@miniwechat/shared'
+import {
+  ErrCode,
+  type ConversationItem,
+  type FriendInfo,
+  type FriendRequestInfo,
+  type MessageRecord,
+  type UserInfo,
+} from '@miniwechat/shared'
 import { useAuthStore } from '../store/auth'
 import router from '../router'
 
@@ -84,4 +91,44 @@ export const userApi = {
     request<null>('/api/v1/user/me/password', jsonInit('PUT', data)),
   search: (keyword: string) =>
     request<UserInfo[]>(`/api/v1/user/search?keyword=${encodeURIComponent(keyword)}`),
+}
+
+// ---------- friend ----------
+
+export const friendApi = {
+  list: () => request<FriendInfo[]>('/api/v1/friend/list'),
+  sendRequest: (data: { toUserId: number; message: string }) =>
+    request<{ requestId: number }>('/api/v1/friend/request', jsonInit('POST', data)),
+  requestList: (type: 'received' | 'sent') =>
+    request<FriendRequestInfo[]>(`/api/v1/friend/request/list?type=${type}`),
+  handleRequest: (id: number, action: 'accept' | 'reject') =>
+    request<null>(`/api/v1/friend/request/${id}`, jsonInit('PUT', { action })),
+  setRemark: (friendId: number, remark: string) =>
+    request<null>(`/api/v1/friend/${friendId}/remark`, jsonInit('PUT', { remark })),
+  delete: (friendId: number) => request<null>(`/api/v1/friend/${friendId}`, jsonInit('DELETE')),
+}
+
+// ---------- conversation & message ----------
+
+export const convApi = {
+  openSingle: (targetUserId: number) =>
+    request<{ conversationId: number }>(
+      '/api/v1/conversation/single',
+      jsonInit('POST', { targetUserId }),
+    ),
+  list: () => request<ConversationItem[]>('/api/v1/conversation/list'),
+  updateSetting: (id: number, data: { isTop?: number; isMute?: number }) =>
+    request<null>(`/api/v1/conversation/${id}/setting`, jsonInit('PUT', data)),
+}
+
+export const msgApi = {
+  history: (conversationId: number, beforeSeq = 0, size = 30) =>
+    request<MessageRecord[]>(
+      `/api/v1/message/history?conversationId=${conversationId}&beforeSeq=${beforeSeq}&size=${size}`,
+    ),
+  sync: (conversationId: number, afterSeq: number) =>
+    request<MessageRecord[]>(
+      `/api/v1/message/sync?conversationId=${conversationId}&afterSeq=${afterSeq}`,
+    ),
+  recall: (msgId: number) => request<null>(`/api/v1/message/${msgId}/recall`, jsonInit('POST')),
 }

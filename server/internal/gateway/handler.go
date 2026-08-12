@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -29,6 +30,11 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(r *http.Request) bool { return true }, // 开发期放开；生产按域名白名单校验
 }
 
+// MessagePusher 消息模块需要的最小推送能力（Hub 已实现 SendToUser）
+type MessagePusher interface {
+	SendToUser(userID uint64, env Envelope)
+}
+
 // Server WS 网关：连接鉴权、在线状态、事件路由
 type Server struct {
 	hub       *Hub
@@ -37,6 +43,11 @@ type Server struct {
 	rdb       *redis.Client
 	jwtSecret string
 	serverID  string
+
+	// OnMessageSend 消息发送事件钩子（M2 由消息模块注册）
+	OnMessageSend func(c *Client, data json.RawMessage, reqID string)
+	// OnMessageRead 已读上报钩子
+	OnMessageRead func(c *Client, data json.RawMessage)
 }
 
 func NewServer(hub *Hub, lg *zap.Logger, db *gorm.DB, rdb *redis.Client, jwtSecret string) *Server {
@@ -82,12 +93,20 @@ func (s *Server) HandleWS(c *gin.Context) {
 	go client.ReadPump(s.dispatch)
 }
 
-// dispatch 事件路由（M1：心跳 + 在线续期；M2 起分发到消息模块）
+// dispatch 事件路由
 func (s *Server) dispatch(c *Client, env *Envelope) {
 	switch env.Event {
 	case EventHeartbeatPing:
 		s.refreshOnline(c)
 		c.Send(NewEnvelope(EventHeartbeatPong, map[string]any{"serverTime": time.Now().UnixMilli()}))
+	case EventMessageSend:
+		if s.OnMessageSend != nil {
+			s.OnMessageSend(c, env.Data, env.ReqID)
+		}
+	case EventMessageRead:
+		if s.OnMessageRead != nil {
+			s.OnMessageRead(c, env.Data)
+		}
 	default:
 		c.sendError(errcode.BadRequest, "unsupported event: "+env.Event)
 	}

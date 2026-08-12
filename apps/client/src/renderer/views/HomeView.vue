@@ -2,50 +2,29 @@
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus'
-import { ServerEvent, type ConnectedPayload, type Envelope } from '@miniwechat/shared'
 import { userApi } from '../api/http'
 import { useAuthStore } from '../store/auth'
-import { resolveWsUrl, WsClient, type WsState } from '../ws/client'
+import { useChatStore } from '../store/chat'
+import { useContactStore } from '../store/contact'
+import ConversationPanel from '../components/ConversationPanel.vue'
+import ChatPanel from '../components/ChatPanel.vue'
+import ContactPanel from '../components/ContactPanel.vue'
 
 const router = useRouter()
 const auth = useAuthStore()
+const chat = useChatStore()
+const contact = useContactStore()
 
-const wsState = ref<WsState>('closed')
-const events = ref<string[]>([])
-let client: WsClient | null = null
+const activeTab = ref<'chat' | 'contact'>('chat')
 
-const stateText: Record<WsState, string> = {
-  connecting: '连接中',
-  open: '已连接',
-  closed: '已断开',
-  error: '连接异常',
-}
+onMounted(async () => {
+  chat.connectWs()
+  chat.bindContactEvents()
+  await Promise.all([chat.loadConversations(), contact.loadFriends(), contact.loadRequests()])
+  await chat.syncAll()
+})
 
-function connectWs(): void {
-  client?.close()
-  client = new WsClient(resolveWsUrl(), auth.accessToken)
-  client.connect(
-    (env: Envelope) => {
-      if (env.event === ServerEvent.Connected) {
-        const payload = env.data as ConnectedPayload
-        events.value.unshift(
-          `[connected] connId=${payload.connId} user=${payload.userInfo.nickname}`,
-        )
-        return
-      }
-      if (env.event === ServerEvent.HeartbeatPong) {
-        return // 心跳日志不刷屏
-      }
-      events.value.unshift(`[${env.event}] ${JSON.stringify(env.data ?? {})}`)
-    },
-    (state) => {
-      wsState.value = state
-    },
-  )
-}
-
-onMounted(connectWs)
-onBeforeUnmount(() => client?.close())
+onBeforeUnmount(() => chat.disconnectWs())
 
 // ---------- 资料编辑 ----------
 
@@ -105,7 +84,7 @@ async function savePassword(): Promise<void> {
     })
     pwdVisible.value = false
     ElMessage.success('密码已修改，请重新登录')
-    client?.close()
+    chat.disconnectWs()
     auth.clear()
     void router.push('/login')
   } catch (e) {
@@ -116,7 +95,7 @@ async function savePassword(): Promise<void> {
 // ---------- 退出 ----------
 
 async function onLogout(): Promise<void> {
-  client?.close()
+  chat.disconnectWs()
   await auth.logout()
   ElMessage.success('已退出登录')
   void router.push('/login')
@@ -125,21 +104,54 @@ async function onLogout(): Promise<void> {
 
 <template>
   <div class="home">
-    <header class="header">
-      <h2>MiniWeChat</h2>
-      <div v-if="auth.user" class="user">
-        <el-avatar :size="36" :src="auth.user.avatar || undefined">
+    <aside class="sidebar">
+      <div v-if="auth.user" class="me">
+        <el-avatar :size="40" :src="auth.user.avatar || undefined">
           {{ auth.user.nickname.charAt(0) }}
         </el-avatar>
-        <div class="meta">
-          <div class="nickname">{{ auth.user.nickname }}</div>
-          <div class="signature">{{ auth.user.signature || '暂无签名' }}</div>
-        </div>
-        <el-tag :type="wsState === 'open' ? 'success' : 'danger'" size="small">
-          {{ stateText[wsState] }}
+        <el-tag
+          :type="
+            chat.wsState === 'open'
+              ? 'success'
+              : chat.wsState === 'connecting'
+                ? 'warning'
+                : 'danger'
+          "
+          size="small"
+          class="ws-dot"
+        >
+          {{ chat.wsState === 'open' ? '在线' : chat.wsState === 'connecting' ? '连接中' : '离线' }}
         </el-tag>
+      </div>
+
+      <div class="tabs">
+        <div class="tab" :class="{ active: activeTab === 'chat' }" @click="activeTab = 'chat'">
+          <el-badge
+            :value="chat.conversations.reduce((s, c) => s + c.unread, 0)"
+            :hidden="chat.conversations.every((c) => !c.unread)"
+            :max="99"
+          >
+            <span>消息</span>
+          </el-badge>
+        </div>
+        <div
+          class="tab"
+          :class="{ active: activeTab === 'contact' }"
+          @click="activeTab = 'contact'"
+        >
+          <el-badge
+            :value="contact.requests.filter((r) => r.status === 0).length"
+            :hidden="contact.requests.every((r) => r.status !== 0)"
+            :max="99"
+          >
+            <span>通讯录</span>
+          </el-badge>
+        </div>
+      </div>
+
+      <div class="menu">
         <el-dropdown trigger="click">
-          <el-button text>···</el-button>
+          <el-button text size="large">☰</el-button>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item @click="openProfile">编辑资料</el-dropdown-item>
@@ -149,17 +161,19 @@ async function onLogout(): Promise<void> {
           </template>
         </el-dropdown>
       </div>
-    </header>
+    </aside>
 
-    <main class="main">
-      <el-empty
-        description="M1 用户模块已完成：注册 / 登录 / 资料 / 密码 / WS 鉴权在线，聊天功能 M2 见"
-      >
-        <div class="events">
-          <div v-for="(e, i) in events" :key="i" class="event">{{ e }}</div>
-        </div>
-      </el-empty>
-    </main>
+    <section class="list">
+      <ConversationPanel v-if="activeTab === 'chat'" />
+      <ContactPanel v-else />
+    </section>
+
+    <section class="content">
+      <ChatPanel v-if="chat.activeConvId" />
+      <div v-else class="placeholder">
+        <el-empty description="选择一个会话开始聊天，或到通讯录添加好友" />
+      </div>
+    </section>
 
     <el-dialog v-model="profileVisible" title="编辑资料" width="400px">
       <el-form ref="profileFormRef" :model="profileForm" :rules="profileRules" label-width="70px">
@@ -207,45 +221,59 @@ async function onLogout(): Promise<void> {
 .home {
   height: 100vh;
   display: flex;
+}
+.sidebar {
+  width: 64px;
+  background: #2e2e2e;
+  display: flex;
   flex-direction: column;
-}
-.header {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 0 20px;
-  height: 64px;
-  border-bottom: 1px solid #ebeef5;
+  padding: 16px 0;
+  gap: 24px;
 }
-.header h2 {
-  margin: 0;
-}
-.user {
+.me {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
 }
-.meta .nickname {
-  font-size: 14px;
-  color: #303133;
+.tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
 }
-.meta .signature {
-  font-size: 12px;
+.tab {
   color: #909399;
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
+  padding: 8px 4px;
+  cursor: pointer;
+  border-radius: 6px;
+  text-align: center;
 }
-.main {
+.tab.active,
+.tab:hover {
+  color: #fff;
+  background: #3f3f3f;
+}
+.menu {
+  margin-top: auto;
+}
+.list {
+  width: 260px;
+  border-right: 1px solid #ebeef5;
+  overflow-y: auto;
+}
+.content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.placeholder {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-}
-.events {
-  margin-top: 12px;
-  font-size: 12px;
-  color: #909399;
 }
 </style>

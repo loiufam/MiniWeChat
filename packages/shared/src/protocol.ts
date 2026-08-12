@@ -33,6 +33,7 @@ export const ServerEvent = {
   MessageRecalled: 'message.recalled',
   FriendRequestNew: 'friend.request.new',
   FriendRequestAgreed: 'friend.request.agreed',
+  FriendDeleted: 'friend.deleted',
   GroupEvent: 'group.event',
   Error: 'error',
 } as const
@@ -45,7 +46,7 @@ export enum MsgType {
   System = 4,
 }
 
-// ---------- payload ----------
+// ---------- 用户 ----------
 
 export interface UserInfo {
   id: number
@@ -55,6 +56,8 @@ export interface UserInfo {
   gender: 0 | 1 | 2
   signature: string
 }
+
+// ---------- 连接 ----------
 
 export interface ConnectedPayload {
   connId: string
@@ -71,6 +74,8 @@ export interface ErrorPayload {
   message: string
 }
 
+// ---------- 消息 ----------
+
 export interface MessageSendReq {
   conversationId: number
   msgType: MsgType
@@ -81,6 +86,7 @@ export interface MessageSendReq {
 export interface MessageSendAckPayload {
   reqId: string
   msgId: number
+  conversationId: number
   seq: number
   createdAt: string
 }
@@ -98,4 +104,76 @@ export interface MessageNewPayload {
 export interface MessageReadReq {
   conversationId: number
   lastReadSeq: number
+}
+
+export interface MessageReadAckPayload {
+  conversationId: number
+  userId: number
+  lastReadSeq: number
+}
+
+// ---------- 会话 ----------
+
+/** 会话列表项（REST /conversation/list） */
+export interface ConversationItem {
+  id: number
+  type: 1 | 2
+  targetId: number
+  name: string
+  avatar: string
+  lastMsgId: number | null
+  lastMsgContent: string
+  lastMsgAt: string | null
+  unread: number
+  isTop: boolean
+  isMute: boolean
+  lastReadSeq: number
+  maxSeq: number
+}
+
+/** 消息记录（REST history/sync） */
+export interface MessageRecord {
+  msgId: number
+  conversationId: number
+  seq: number
+  senderId: number
+  msgType: MsgType
+  content: string
+  status: 0 | 1
+  createdAt: string
+}
+
+// ---------- 好友 ----------
+
+export interface FriendInfo {
+  userId: number
+  username: string
+  nickname: string
+  avatar: string
+  signature: string
+  remark: string
+  online: boolean
+}
+
+export interface FriendRequestInfo {
+  id: number
+  fromUser: UserInfo
+  toUserId: number
+  message: string
+  status: 0 | 1 | 2
+  createdAt: string
+}
+
+export interface FriendRequestNewPayload {
+  requestId: number
+  fromUser: UserInfo
+  message: string
+}
+
+export interface FriendRequestAgreedPayload {
+  friendUser: FriendInfo
+}
+
+export interface FriendDeletedPayload {
+  userId: number
 }
