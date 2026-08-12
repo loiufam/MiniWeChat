@@ -1,0 +1,25 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+dist-electron/
+server/bin/
+
+# env & local config
+.env
+.env.local
+server/configs/config.local.yaml
+
+# logs
+*.log
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+
+# tool data
+.codebuddy/

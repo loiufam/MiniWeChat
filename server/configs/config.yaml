@@ -1,0 +1,22 @@
+http:
+  addr: ':8080'
+
+mysql:
+  host: 127.0.0.1
+  port: 3306
+  user: root
+  password: miniwechat
+  database: miniwechat
+
+redis:
+  addr: 127.0.0.1:6379
+  password: ''
+  db: 0
+
+log:
+  level: debug
+
+jwt:
+  secret: dev-only-secret-change-me
+  accessExpireMinutes: 120
+  refreshExpireDays: 7
