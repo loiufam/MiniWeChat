@@ -53,13 +53,32 @@ func (s *Service) SendRequest(ctx context.Context, fromID uint64, req SendReques
 		return nil, ErrAlreadyFriend
 	}
 
-	// 已有待处理申请则直接复用（幂等）
+	// uk_from_to 唯一索引决定同方向申请至多一行，必须按「任意状态」查询复用：
+	//   - 待处理 → 直接复用（幂等，不重复推送）
+	//   - 已同意/已拒绝的历史行 → 重置为待处理（复活），否则重新申请会撞唯一索引（Error 1062）；
+	//     删除好友时申请行已被 Delete 清除，走到这里说明是被拒行或该改动前的遗留行
 	var existing model.FriendRequest
 	err := s.db.WithContext(ctx).
-		Where("from_user_id = ? AND to_user_id = ? AND status = 0", fromID, req.ToUserID).
+		Where("from_user_id = ? AND to_user_id = ?", fromID, req.ToUserID).
 		First(&existing).Error
-	if err == nil {
+	switch {
+	case err == nil && existing.Status == 0:
 		return &existing, nil
+	case err == nil:
+		if err := s.db.WithContext(ctx).Model(&existing).Updates(map[string]any{
+			"status":     0,
+			"message":    req.Message,
+			"handled_at": nil,
+			"created_at": time.Now(),
+		}).Error; err != nil {
+			return nil, err
+		}
+		existing.Status = 0
+		existing.Message = req.Message
+		s.pushRequest(ctx, &existing)
+		return &existing, nil
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return nil, err
 	}
 
 	fr := model.FriendRequest{
@@ -70,17 +89,21 @@ func (s *Service) SendRequest(ctx context.Context, fromID uint64, req SendReques
 	if err := s.db.WithContext(ctx).Create(&fr).Error; err != nil {
 		return nil, err
 	}
-
-	// 实时推送给接收方
-	var fromUser model.User
-	if err := s.db.WithContext(ctx).First(&fromUser, fromID).Error; err == nil {
-		s.pusher.SendToUser(req.ToUserID, gateway.EventFriendRequestNew, map[string]any{
-			"requestId": fr.ID,
-			"fromUser":  user.ToPublic(&fromUser),
-			"message":   fr.Message,
-		})
-	}
+	s.pushRequest(ctx, &fr)
 	return &fr, nil
+}
+
+// pushRequest 实时推送申请给接收方
+func (s *Service) pushRequest(ctx context.Context, fr *model.FriendRequest) {
+	var fromUser model.User
+	if err := s.db.WithContext(ctx).First(&fromUser, fr.FromUserID).Error; err != nil {
+		return
+	}
+	s.pusher.SendToUser(fr.ToUserID, gateway.EventFriendRequestNew, map[string]any{
+		"requestId": fr.ID,
+		"fromUser":  user.ToPublic(&fromUser),
+		"message":   fr.Message,
+	})
 }
 
 // ListRequests 申请列表：type=received(我收到的) | sent(我发出的)
@@ -102,14 +125,23 @@ func (s *Service) ListRequests(ctx context.Context, userID uint64, reqType strin
 		if err := s.db.WithContext(ctx).First(&fromUser, list[i].FromUserID).Error; err != nil {
 			continue
 		}
-		out = append(out, RequestInfo{
+		info := RequestInfo{
 			ID:        list[i].ID,
 			FromUser:  user.ToPublic(&fromUser),
 			ToUserID:  list[i].ToUserID,
 			Message:   list[i].Message,
 			Status:    list[i].Status,
 			CreatedAt: list[i].CreatedAt.Format(time.DateTime),
-		})
+		}
+		if reqType == "sent" {
+			// 我发出的：补充接收方资料，前端展示「向谁申请」及处理结果
+			var toUser model.User
+			if err := s.db.WithContext(ctx).First(&toUser, list[i].ToUserID).Error; err == nil {
+				pu := user.ToPublic(&toUser)
+				info.ToUser = &pu
+			}
+		}
+		out = append(out, info)
 	}
 	return out, nil
 }
@@ -205,9 +237,14 @@ func (s *Service) buildFriendInfo(ctx context.Context, ownerID, friendID uint64)
 		First(&rel).Error; err == nil {
 		remark = rel.Remark
 	}
+	phone := ""
+	if u.Phone != nil {
+		phone = *u.Phone
+	}
 	return &FriendInfo{
 		UserID:    u.ID,
 		Username:  u.Username,
+		Phone:     phone,
 		Nickname:  u.Nickname,
 		Avatar:    u.Avatar,
 		Signature: u.Signature,
@@ -230,14 +267,25 @@ func (s *Service) SetRemark(ctx context.Context, userID, friendID uint64, remark
 	return nil
 }
 
-// Delete 删除好友（双向软删），并通知对方
+// Delete 删除好友：事务内双向软删好友关系 + 物理清除双方之间的申请记录。
+// 申请记录随好友关系一并清理，否则被删方的「新的朋友」列表会残留「已同意」的失效记录；
+// 清除后重新申请会写入全新行，不撞 uk_from_to 唯一索引
+// （SendRequest 的复活逻辑兜底处理被拒行与本次改动前的遗留行）。
 func (s *Service) Delete(ctx context.Context, userID, friendID uint64) error {
-	result := s.db.WithContext(ctx).Model(&model.FriendRelation{}).
-		Where("(user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)",
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&model.FriendRelation{}).
+			Where("(user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)",
+				userID, friendID, friendID, userID).
+			Update("status", 0)
+		if result.Error != nil {
+			return result.Error
+		}
+		return tx.Where("(from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?)",
 			userID, friendID, friendID, userID).
-		Update("status", 0)
-	if result.Error != nil {
-		return result.Error
+			Delete(&model.FriendRequest{}).Error
+	})
+	if err != nil {
+		return err
 	}
 	s.pusher.SendToUser(friendID, gateway.EventFriendDeleted, map[string]any{"userId": userID})
 	return nil

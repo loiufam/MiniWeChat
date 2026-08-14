@@ -50,6 +50,10 @@ func (h *Handler) updateMe(c *gin.Context) {
 		response.FailMsg(c, http.StatusBadRequest, errcode.BadRequest, "没有需要修改的字段")
 		return
 	}
+	if errors.Is(err, ErrPhoneExists) {
+		response.FailMsg(c, http.StatusConflict, errcode.BadRequest, "手机号已被其他账号使用")
+		return
+	}
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, errcode.Internal)
 		return

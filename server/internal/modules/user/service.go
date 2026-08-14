@@ -14,6 +14,7 @@ var (
 	ErrUserNotFound    = errors.New("user not found")
 	ErrWrongPassword   = errors.New("wrong old password")
 	ErrNothingToUpdate = errors.New("nothing to update")
+	ErrPhoneExists     = errors.New("phone exists")
 )
 
 type Service struct {
@@ -50,6 +51,21 @@ func (s *Service) UpdateMe(ctx context.Context, id uint64, req UpdateMeReq) (*mo
 	if req.Gender != nil {
 		updates["gender"] = *req.Gender
 	}
+	if req.Phone != nil {
+		if *req.Phone == "" {
+			updates["phone"] = nil
+		} else {
+			var pc int64
+			if err := s.db.WithContext(ctx).Model(&model.User{}).
+				Where("phone = ? AND id <> ?", *req.Phone, id).Count(&pc).Error; err != nil {
+				return nil, err
+			}
+			if pc > 0 {
+				return nil, ErrPhoneExists
+			}
+			updates["phone"] = *req.Phone
+		}
+	}
 	if len(updates) == 0 {
 		return nil, ErrNothingToUpdate
 	}
@@ -83,12 +99,12 @@ func (s *Service) ChangePassword(ctx context.Context, id uint64, req ChangePassw
 	})
 }
 
-// Search 按账号/昵称模糊搜索（加好友场景），上限 20 条
+// Search 按账号/昵称/手机号模糊搜索（加好友场景），上限 20 条
 func (s *Service) Search(ctx context.Context, keyword string) ([]PublicUser, error) {
 	var users []model.User
 	like := "%" + keyword + "%"
 	err := s.db.WithContext(ctx).
-		Where("status = 1 AND (username LIKE ? OR nickname LIKE ?)", like, like).
+		Where("status = 1 AND (username LIKE ? OR nickname LIKE ? OR phone LIKE ?)", like, like, like).
 		Limit(20).
 		Find(&users).Error
 	if err != nil {
@@ -98,9 +114,14 @@ func (s *Service) Search(ctx context.Context, keyword string) ([]PublicUser, err
 }
 
 func ToPublic(u *model.User) PublicUser {
+	phone := ""
+	if u.Phone != nil {
+		phone = *u.Phone
+	}
 	return PublicUser{
 		ID:        u.ID,
 		Username:  u.Username,
+		Phone:     phone,
 		Nickname:  u.Nickname,
 		Avatar:    u.Avatar,
 		Gender:    u.Gender,

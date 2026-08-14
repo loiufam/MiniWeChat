@@ -15,17 +15,23 @@ import (
 	"miniwechat/server/internal/pkg/ratelimit"
 )
 
+// FriendChecker 好友关系校验（由 friend 模块注入，避免消息模块反向依赖）
+type FriendChecker interface {
+	IsFriend(ctx context.Context, userID, friendID uint64) bool
+}
+
 // WsHandler 消息相关 WS 事件处理（挂到网关钩子）
 type WsHandler struct {
 	svc     *Service
 	convSvc *conversation.Service
+	friends FriendChecker
 	hub     *gateway.Hub
 	rdb     *redis.Client
 	lg      *zap.Logger
 }
 
-func NewWsHandler(svc *Service, convSvc *conversation.Service, hub *gateway.Hub, rdb *redis.Client, lg *zap.Logger) *WsHandler {
-	return &WsHandler{svc: svc, convSvc: convSvc, hub: hub, rdb: rdb, lg: lg}
+func NewWsHandler(svc *Service, convSvc *conversation.Service, friends FriendChecker, hub *gateway.Hub, rdb *redis.Client, lg *zap.Logger) *WsHandler {
+	return &WsHandler{svc: svc, convSvc: convSvc, friends: friends, hub: hub, rdb: rdb, lg: lg}
 }
 
 // Bind 注册到 WS 网关
@@ -67,6 +73,12 @@ func (w *WsHandler) onSend(c *gateway.Client, data json.RawMessage, reqID string
 	}
 	if !w.convSvc.IsMember(ctx, p.ConversationID, c.UserID()) {
 		fail(errcode.NotConversationMember, errcode.Msg(errcode.NotConversationMember))
+		return
+	}
+	// 单聊必须仍是好友（删除好友后不能互发信息）；群聊不受好友关系约束
+	if peer, single := w.convSvc.SinglePeer(ctx, p.ConversationID, c.UserID()); single &&
+		w.friends != nil && !w.friends.IsFriend(ctx, c.UserID(), peer) {
+		fail(errcode.NotFriend, errcode.Msg(errcode.NotFriend))
 		return
 	}
 

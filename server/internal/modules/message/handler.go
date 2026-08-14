@@ -28,6 +28,7 @@ func NewHandler(svc *Service, convSvc *conversation.Service, pusher gateway.Push
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.POST("/conversation/single", h.openSingle)
 	rg.GET("/conversation/list", h.convList)
+	rg.DELETE("/conversation/:id", h.deleteConversation)
 	rg.PUT("/conversation/:id/setting", h.updateSetting)
 	rg.GET("/message/history", h.history)
 	rg.GET("/message/sync", h.sync)
@@ -77,6 +78,20 @@ func (h *Handler) convList(c *gin.Context) {
 	response.OK(c, items)
 }
 
+// deleteConversation 删除会话记录（仅影响本人视角：列表隐藏 + 历史不可见）
+func (h *Handler) deleteConversation(c *gin.Context) {
+	convID, _ := strconv.ParseUint(c.Param("id"), 10, 64)
+	if convID == 0 {
+		response.Fail(c, http.StatusBadRequest, errcode.BadRequest)
+		return
+	}
+	if err := h.convSvc.Clear(c.Request.Context(), convID, middleware.UserID(c)); err != nil {
+		response.Fail(c, http.StatusConflict, errcode.NotConversationMember)
+		return
+	}
+	response.OK(c, nil)
+}
+
 type settingReq struct {
 	IsTop  *int8 `json:"isTop" binding:"omitempty,min=0,max=1"`
 	IsMute *int8 `json:"isMute" binding:"omitempty,min=0,max=1"`
@@ -106,11 +121,14 @@ func (h *Handler) history(c *gin.Context) {
 	beforeSeq, _ := strconv.ParseInt(c.Query("beforeSeq"), 10, 64)
 	size, _ := strconv.Atoi(c.DefaultQuery("size", "30"))
 
-	if !h.convSvc.IsMember(c.Request.Context(), convID, middleware.UserID(c)) {
+	userID := middleware.UserID(c)
+	if !h.convSvc.IsMember(c.Request.Context(), convID, userID) {
 		response.Fail(c, http.StatusConflict, errcode.NotConversationMember)
 		return
 	}
-	list, err := h.svc.History(c.Request.Context(), convID, beforeSeq, size)
+	// 删除会话记录后，清除游标之前的历史对本人不可见
+	minSeq := h.convSvc.ClearedSeq(c.Request.Context(), convID, userID)
+	list, err := h.svc.History(c.Request.Context(), convID, beforeSeq, minSeq, size)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, errcode.Internal)
 		return
@@ -126,10 +144,13 @@ func (h *Handler) sync(c *gin.Context) {
 	convID, _ := strconv.ParseUint(c.Query("conversationId"), 10, 64)
 	afterSeq, _ := strconv.ParseInt(c.Query("afterSeq"), 10, 64)
 
-	if !h.convSvc.IsMember(c.Request.Context(), convID, middleware.UserID(c)) {
+	userID := middleware.UserID(c)
+	if !h.convSvc.IsMember(c.Request.Context(), convID, userID) {
 		response.Fail(c, http.StatusConflict, errcode.NotConversationMember)
 		return
 	}
+	// 增量同步同样不得越过清除游标
+	afterSeq = max(afterSeq, h.convSvc.ClearedSeq(c.Request.Context(), convID, userID))
 	list, err := h.svc.Sync(c.Request.Context(), convID, afterSeq)
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, errcode.Internal)

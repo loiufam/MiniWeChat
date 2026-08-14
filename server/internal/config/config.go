@@ -9,15 +9,31 @@ import (
 )
 
 type Config struct {
-	HTTP  HTTPConfig  `mapstructure:"http"`
-	MySQL MySQLConfig `mapstructure:"mysql"`
-	Redis RedisConfig `mapstructure:"redis"`
-	Log   LogConfig   `mapstructure:"log"`
-	JWT   JWTConfig   `mapstructure:"jwt"`
+	HTTP   HTTPConfig   `mapstructure:"http"`
+	MySQL  MySQLConfig  `mapstructure:"mysql"`
+	Redis  RedisConfig  `mapstructure:"redis"`
+	Log    LogConfig    `mapstructure:"log"`
+	JWT    JWTConfig    `mapstructure:"jwt"`
+	Upload UploadConfig `mapstructure:"upload"`
+	Pprof  PprofConfig  `mapstructure:"pprof"`
 }
 
 type HTTPConfig struct {
 	Addr string `mapstructure:"addr"`
+}
+
+// PprofConfig 性能剖析端点配置。
+// 默认关闭且只监听回环地址：pprof 会泄露内存与栈信息，不应默认对外可达。
+type PprofConfig struct {
+	Enabled   bool   `mapstructure:"enabled"`
+	Addr      string `mapstructure:"addr"`
+	MutexRate int    `mapstructure:"mutexRate"`
+	BlockRate int    `mapstructure:"blockRate"`
+}
+
+type UploadConfig struct {
+	Dir       string `mapstructure:"dir"`
+	URLPrefix string `mapstructure:"urlPrefix"`
 }
 
 type MySQLConfig struct {
@@ -98,4 +114,11 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("jwt.secret", "dev-only-secret-change-me")
 	v.SetDefault("jwt.accessExpireMinutes", 120)
 	v.SetDefault("jwt.refreshExpireDays", 7)
+	v.SetDefault("upload.dir", "./uploads")
+	v.SetDefault("upload.urlPrefix", "/uploads")
+	// pprof 默认关闭；压测时用 MW_PPROF_ENABLED=true 或 config.local.yaml 打开
+	v.SetDefault("pprof.enabled", false)
+	v.SetDefault("pprof.addr", "127.0.0.1:6060")
+	v.SetDefault("pprof.mutexRate", 0)
+	v.SetDefault("pprof.blockRate", 0)
 }

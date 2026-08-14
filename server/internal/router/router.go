@@ -14,7 +14,10 @@ import (
 	"miniwechat/server/internal/modules/auth"
 	"miniwechat/server/internal/modules/conversation"
 	"miniwechat/server/internal/modules/friend"
+	"miniwechat/server/internal/modules/group"
 	"miniwechat/server/internal/modules/message"
+	"miniwechat/server/internal/modules/redpacket"
+	"miniwechat/server/internal/modules/upload"
 	"miniwechat/server/internal/modules/user"
 	"miniwechat/server/internal/pkg/middleware"
 	"miniwechat/server/internal/pkg/response"
@@ -42,7 +45,7 @@ func New(lg *zap.Logger, db *gorm.DB, rdb *redis.Client, hub *gateway.Hub, cfg *
 
 	// 需鉴权：业务接口
 	pusher := &pusherAdapter{hub: hub}
-	convSvc := conversation.NewService(db)
+	convSvc := conversation.NewService(db, rdb)
 	msgSvc := message.NewService(db, rdb)
 	friendSvc := friend.NewService(db, pusher, hub.IsOnline)
 
@@ -50,11 +53,25 @@ func New(lg *zap.Logger, db *gorm.DB, rdb *redis.Client, hub *gateway.Hub, cfg *
 	user.NewHandler(user.NewService(db)).RegisterRoutes(authed)
 	friend.NewHandler(friendSvc).RegisterRoutes(authed)
 	message.NewHandler(msgSvc, convSvc, pusher).RegisterRoutes(authed)
-	// TODO(M3+): group/file 路由
+	upload.NewHandler(upload.NewService(cfg.Upload.Dir, cfg.Upload.URLPrefix)).RegisterRoutes(authed)
+	groupSvc := group.NewService(db, convSvc, msgSvc, pusher, hub.IsOnline)
+	group.NewHandler(groupSvc).RegisterRoutes(authed)
+	redpacket.NewHandler(redpacket.NewService(db, rdb), convSvc, msgSvc, friendSvc, pusher).RegisterRoutes(authed)
+
+	// 上传文件静态访问（头像 / 聊天图片）
+	uploadDir := cfg.Upload.Dir
+	if uploadDir == "" {
+		uploadDir = "./uploads"
+	}
+	uploadPrefix := cfg.Upload.URLPrefix
+	if uploadPrefix == "" {
+		uploadPrefix = "/uploads"
+	}
+	r.Static(uploadPrefix, uploadDir)
 
 	// WebSocket 网关（token 鉴权 + 在线状态 + 消息事件）
 	wsServer := gateway.NewServer(hub, lg, db, rdb, cfg.JWT.Secret)
-	message.NewWsHandler(msgSvc, convSvc, hub, rdb, lg).Bind(wsServer)
+	message.NewWsHandler(msgSvc, convSvc, friendSvc, hub, rdb, lg).Bind(wsServer)
 	r.GET("/ws", wsServer.HandleWS)
 
 	return r

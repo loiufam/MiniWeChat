@@ -14,6 +14,7 @@ import (
 	"miniwechat/server/internal/gateway"
 	"miniwechat/server/internal/model"
 	"miniwechat/server/internal/pkg/logger"
+	"miniwechat/server/internal/pkg/pprof"
 	"miniwechat/server/internal/router"
 	"miniwechat/server/internal/store"
 )
@@ -27,13 +28,21 @@ func main() {
 	db := store.MustInitMySQL(cfg.MySQL)
 	rdb := store.MustInitRedis(cfg.Redis)
 
-	// 开发期自动建表（对齐 docs/03-数据库设计.md）
+	// 开发期自动建表（对齐 docs/02-数据库设计.md）
 	if err := model.AutoMigrate(db); err != nil {
 		lg.Fatal("auto migrate failed", zap.Error(err))
 	}
 
 	hub := gateway.NewHub(lg)
 	go hub.Run()
+
+	// 性能剖析端点（默认关闭，压测时开启，独立端口不与业务端口共用）
+	profSrv := pprof.Start(pprof.Options{
+		Enabled:   cfg.Pprof.Enabled,
+		Addr:      cfg.Pprof.Addr,
+		MutexRate: cfg.Pprof.MutexRate,
+		BlockRate: cfg.Pprof.BlockRate,
+	}, lg)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTP.Addr,
@@ -58,6 +67,7 @@ func main() {
 		lg.Error("http shutdown error", zap.Error(err))
 	}
 	hub.Close()
+	profSrv.Close()
 	if sqlDB, err := db.DB(); err == nil {
 		_ = sqlDB.Close()
 	}

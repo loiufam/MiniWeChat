@@ -5,6 +5,10 @@ node_modules/
 dist/
 dist-electron/
 server/bin/
+server/loadtest
+
+# uploaded files
+server/uploads/
 
 # env & local config
 .env

@@ -42,6 +42,10 @@ func (h *Handler) register(c *gin.Context) {
 		response.Fail(c, http.StatusConflict, errcode.UsernameExists)
 		return
 	}
+	if errors.Is(err, ErrPhoneExists) {
+		response.FailMsg(c, http.StatusConflict, errcode.UsernameExists, "手机号已被注册")
+		return
+	}
 	if err != nil {
 		response.Fail(c, http.StatusInternalServerError, errcode.Internal)
 		return

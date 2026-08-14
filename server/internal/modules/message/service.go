@@ -85,6 +85,10 @@ func (s *Service) Send(ctx context.Context, in SendInput) (*model.Message, bool,
 
 // nextSeq 会话内递增序列号：Redis INCR；Redis 故障或回灌时对齐 DB max(seq)
 func (s *Service) nextSeq(ctx context.Context, convID uint64) (int64, error) {
+	// Redis 未配置（如单机/测试）时降级为 DB max(seq)+1
+	if s.rdb == nil {
+		return s.dbMaxSeq(ctx, convID) + 1, nil
+	}
 	key := seqKey(convID)
 	seq, err := s.rdb.Incr(ctx, key).Result()
 	if err == nil {
@@ -108,12 +112,13 @@ func (s *Service) dbMaxSeq(ctx context.Context, convID uint64) int64 {
 	return maxSeq
 }
 
-// History 历史消息：beforeSeq 之前向下翻页（倒序返回，新→旧）
-func (s *Service) History(ctx context.Context, convID uint64, beforeSeq int64, size int) ([]model.Message, error) {
+// History 历史消息：beforeSeq 之前向下翻页（倒序返回，新→旧）；
+// minSeq 为本人清除游标（删除会话记录后 seq ≤ minSeq 的消息不可见），0 表示不过滤
+func (s *Service) History(ctx context.Context, convID uint64, beforeSeq, minSeq int64, size int) ([]model.Message, error) {
 	if size <= 0 || size > 100 {
 		size = 30
 	}
-	q := s.db.WithContext(ctx).Where("conversation_id = ?", convID)
+	q := s.db.WithContext(ctx).Where("conversation_id = ? AND seq > ?", convID, minSeq)
 	if beforeSeq > 0 {
 		q = q.Where("seq < ?", beforeSeq)
 	}
@@ -180,6 +185,9 @@ func (s *Service) Recall(ctx context.Context, msgID, userID uint64) (*model.Mess
 
 // cacheHot 热点缓存：最近 50 条（LPUSH + LTRIM）
 func (s *Service) cacheHot(ctx context.Context, msg *model.Message) {
+	if s.rdb == nil {
+		return
+	}
 	key := hotKey(msg.ConversationID)
 	pipe := s.rdb.Pipeline()
 	pipe.LPush(ctx, key, fmt.Sprintf("%d", msg.ID))

@@ -10,6 +10,9 @@ export const ErrCode = {
   DuplicateMessage: 40903,
   NotFriend: 40904,
   NotConversationMember: 40905,
+  RedPacketEmpty: 40906,
+  RedPacketGrabbed: 40907,
+  RedPacketExpired: 40908,
   RateLimited: 42901,
   Internal: 50000,
 } as const

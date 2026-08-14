@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// 事件名（事实源：docs/04-接口与协议设计.md；与 packages/shared/src/protocol.ts 同构，修改需同步两侧）
+// 事件名（事实源：docs/03-接口与协议设计.md；与 packages/shared/src/protocol.ts 同构，修改需同步两侧）
 const (
 	// 客户端 → 服务端
 	EventHeartbeatPing = "heartbeat.ping"

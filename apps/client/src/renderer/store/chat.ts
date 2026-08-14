@@ -1,19 +1,24 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { ElMessage } from 'element-plus'
 import {
   ClientEvent,
   MsgType,
   ServerEvent,
   type ConversationItem,
+  type FileContent,
   type MessageNewPayload,
   type MessageReadAckPayload,
   type MessageRecord,
   type MessageSendAckPayload,
+  type RedPacketGrabbedPayload,
 } from '@miniwechat/shared'
 import { convApi, msgApi } from '../api/http'
 import { useAuthStore } from './auth'
 import { resolveWsUrl, WsClient, type WsState } from '../ws/client'
 import { useContactStore } from './contact'
+import { useGroupStore } from './group'
+import { useRedPacketStore } from './redpacket'
 
 export interface ChatMessage {
   msgId: number
@@ -42,6 +47,8 @@ export const useChatStore = defineStore('chat', () => {
   const peerReadSeq = ref<Map<number, number>>(new Map())
   /** 本地持久化的每会话已同步最大 seq */
   const lastSyncedSeq = ref<Map<number, number>>(loadLastSeq())
+  /** 本次运行内已拉过历史首页的会话（WS 推送可能只带来零星新消息，不等于已加载历史） */
+  const historyLoaded = new Set<number>()
 
   let client: WsClient | null = null
 
@@ -105,6 +112,10 @@ export const useChatStore = defineStore('chat', () => {
       const p = env.data as { msgId: number; conversationId: number }
       applyRecall(p.conversationId, p.msgId)
     })
+    client.on(ServerEvent.RedPacketGrabbed, (env) => {
+      const p = env.data as RedPacketGrabbedPayload
+      useRedPacketStore().onGrabbed(p, auth.user?.id)
+    })
 
     client.connect()
   }
@@ -121,7 +132,13 @@ export const useChatStore = defineStore('chat', () => {
   // ---------- 会话 ----------
 
   async function loadConversations(): Promise<void> {
-    conversations.value = await convApi.list()
+    const list = await convApi.list()
+    // 正在查看的会话视为已读，覆盖服务端尚未同步的未读数（避免已读上报与列表刷新竞态导致红点重现）
+    const active = list.find((c) => c.id === activeConvId.value)
+    if (active) {
+      active.unread = 0
+    }
+    conversations.value = list
   }
 
   async function openConversationWith(targetUserId: number): Promise<number> {
@@ -129,13 +146,46 @@ export const useChatStore = defineStore('chat', () => {
     await loadConversations()
     activeConvId.value = conversationId
     await ensureHistory(conversationId)
+    markRead(conversationId)
     return conversationId
   }
 
+  /** 打开群会话（群创建/群列表点击后进入） */
+  async function openGroupConversation(conversationId: number): Promise<void> {
+    await loadConversations()
+    activeConvId.value = conversationId
+    await ensureHistory(conversationId)
+    markRead(conversationId)
+  }
+
   function setActive(convId: number): void {
+    // 再次点击当前会话则关闭（回到微信图标占位）
+    if (activeConvId.value === convId) {
+      activeConvId.value = 0
+      return
+    }
     activeConvId.value = convId
-    void ensureHistory(convId)
-    markRead(convId)
+    // 等历史消息就绪后再上报已读，否则消息列表为空会导致 markRead 提前返回、红点前端不消
+    void ensureHistory(convId).then(() => markRead(convId))
+  }
+
+  function closeActive(): void {
+    activeConvId.value = 0
+  }
+
+  /** 删除会话记录：服务端清除游标推进 + 本地状态清理（对端发新消息后会话重现） */
+  async function removeConversation(convId: number): Promise<void> {
+    await convApi.remove(convId)
+    conversations.value = conversations.value.filter((c) => c.id !== convId)
+    messages.value.delete(convId)
+    peerReadSeq.value.delete(convId)
+    historyLoaded.delete(convId)
+    if (lastSyncedSeq.value.delete(convId)) {
+      persistLastSeq()
+    }
+    if (activeConvId.value === convId) {
+      activeConvId.value = 0
+    }
   }
 
   // ---------- 消息 ----------
@@ -144,14 +194,21 @@ export const useChatStore = defineStore('chat', () => {
     return messages.value.get(convId) ?? []
   }
 
-  /** 首次进入会话：拉一页历史（本地缓存优先由 lastSyncedSeq 保证增量） */
+  /** 进入会话：首次拉一页最新历史；之后每次进入都增量同步，保证打开即最新 */
   async function ensureHistory(convId: number): Promise<void> {
-    if (messages.value.has(convId)) return
-    const list = await msgApi.history(convId, 0, 30)
-    const sorted = [...list].sort((a, b) => a.seq - b.seq)
-    messages.value.set(convId, sorted.map(toChatMessage))
-    if (sorted.length > 0) {
-      bumpSyncedSeq(convId, sorted[sorted.length - 1].seq)
+    try {
+      if (!historyLoaded.has(convId)) {
+        // 首次进入：拉最新一页历史（与 WS 推送的零星消息合并，按 seq 去重排序）
+        const list = await msgApi.history(convId, 0, 30)
+        mergeMessages(convId, list)
+        historyLoaded.add(convId)
+        return
+      }
+      // 再次进入：增量补齐缓存之后的新消息
+      const fresh = await msgApi.sync(convId, getSyncedSeq(convId))
+      mergeMessages(convId, fresh)
+    } catch {
+      // 拉取失败时仍展示本地缓存
     }
   }
 
@@ -164,6 +221,17 @@ export const useChatStore = defineStore('chat', () => {
     const older = [...list].sort((a, b) => a.seq - b.seq).map(toChatMessage)
     messages.value.set(convId, [...older, ...current])
     return list.length
+  }
+
+  /** 单会话增量同步：REST 触发的消息（如发红包）服务端不会回推给发送者自己 */
+  async function syncConversation(convId: number): Promise<void> {
+    try {
+      const list = await msgApi.sync(convId, getSyncedSeq(convId))
+      if (list.length > 0) mergeMessages(convId, list)
+      await loadConversations()
+    } catch {
+      // 同步失败不影响已发出的红包，下次进入会话会补齐
+    }
   }
 
   /** 断线重连/上线后增量补齐所有会话 */
@@ -192,8 +260,8 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  /** 发送文本消息：本地插入发送中气泡 → WS 发送 → ACK 更新 */
-  function sendText(convId: number, content: string): void {
+  /** 发送消息（文本/图片/表情通用）：本地插入发送中气泡 → WS 发送 → ACK 更新 */
+  function sendMessage(convId: number, msgType: MsgType, content: string): void {
     const reqId = crypto.randomUUID()
     const me = auth.user!.id
     const localMsg: ChatMessage = {
@@ -201,7 +269,7 @@ export const useChatStore = defineStore('chat', () => {
       conversationId: convId,
       seq: getSyncedSeq(convId) + 1, // 预占位，ACK 后替换为服务端 seq
       senderId: me,
-      msgType: MsgType.Text,
+      msgType,
       content,
       status: 1,
       createdAt: new Date().toISOString(),
@@ -213,8 +281,28 @@ export const useChatStore = defineStore('chat', () => {
       event: ClientEvent.MessageSend,
       reqId,
       ts: Date.now(),
-      data: { conversationId: convId, msgType: MsgType.Text, content },
+      data: { conversationId: convId, msgType, content },
     })
+  }
+
+  /** 发送文本消息 */
+  function sendText(convId: number, content: string): void {
+    sendMessage(convId, MsgType.Text, content)
+  }
+
+  /** 发送图片消息（content 为 ImageContent JSON） */
+  function sendImage(convId: number, url: string): void {
+    sendMessage(convId, MsgType.Image, JSON.stringify({ url }))
+  }
+
+  /** 发送文件消息（content 为 FileContent JSON） */
+  function sendFile(convId: number, meta: FileContent): void {
+    sendMessage(convId, MsgType.File, JSON.stringify(meta))
+  }
+
+  /** 发送表情消息（content 为表情图片 URL 或标识） */
+  function sendEmoji(convId: number, emoji: string): void {
+    sendMessage(convId, MsgType.Emoji, emoji)
   }
 
   /** 失败重发：复用同一 reqId */
@@ -252,9 +340,11 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  function onSendAck(p: MessageSendAckPayload & { code?: number }): void {
+  function onSendAck(p: MessageSendAckPayload & { code?: number; message?: string }): void {
     if (p.code !== undefined && p.code !== 0) {
       markSendFailed(p.reqId)
+      // 携带服务端失败原因（如「对方不是你的好友」）
+      ElMessage.warning(p.message || '发送失败')
       return
     }
     const list = convMessages(p.conversationId)
@@ -296,6 +386,11 @@ export const useChatStore = defineStore('chat', () => {
   // ---------- 已读 ----------
 
   function markRead(convId: number): void {
+    // 本地未读先清零，红点立即消失
+    const conv = conversations.value.find((c) => c.id === convId)
+    if (conv) {
+      conv.unread = 0
+    }
     const list = convMessages(convId)
     if (list.length === 0) return
     const maxSeq = list[list.length - 1].seq
@@ -304,11 +399,6 @@ export const useChatStore = defineStore('chat', () => {
       ts: Date.now(),
       data: { conversationId: convId, lastReadSeq: maxSeq },
     })
-    // 本地未读清零
-    const conv = conversations.value.find((c) => c.id === convId)
-    if (conv) {
-      conv.unread = 0
-    }
   }
 
   async function recallMessage(convId: number, msgId: number): Promise<void> {
@@ -322,13 +412,50 @@ export const useChatStore = defineStore('chat', () => {
     const contact = useContactStore()
     client?.on(ServerEvent.FriendRequestNew, () => contact.loadRequests())
     client?.on(ServerEvent.FriendRequestAgreed, () => {
+      // 对方同意了我的申请：刷新好友与「我发出的」处理结果
       void contact.loadFriends()
+      void contact.loadSentRequests()
       void loadConversations()
     })
     client?.on(ServerEvent.FriendDeleted, () => {
+      // 服务端已清理双方之间的申请记录，新的朋友列表同步刷新
       void contact.loadFriends()
+      void contact.loadRequests()
+      void contact.loadSentRequests()
       void loadConversations()
     })
+    client?.on(ServerEvent.GroupEvent, (env) => {
+      const p = env.data as { groupId: number; type: string; target?: number | number[] }
+      handleGroupEvent(p)
+    })
+  }
+
+  /** 群事件联动：刷新群列表与会话列表；本人被移出/群解散时关闭对应会话 */
+  function handleGroupEvent(p: {
+    groupId: number
+    type: string
+    target?: number | number[]
+  }): void {
+    const group = useGroupStore()
+    void group.loadGroups()
+
+    const me = auth.user?.id
+    const affectsMe =
+      p.type === 'dissolved' ||
+      (p.type === 'kicked' &&
+        (p.target === me || (Array.isArray(p.target) && p.target.includes(me!))))
+
+    if (affectsMe) {
+      const conv = conversations.value.find((c) => c.type === 2 && c.targetId === p.groupId)
+      if (conv && conv.id === activeConvId.value) {
+        activeConvId.value = 0
+      }
+    }
+    void loadConversations()
+    // 已在该群详情页则刷新成员
+    if (group.details.has(p.groupId) && p.type !== 'dissolved') {
+      void group.loadDetail(p.groupId)
+    }
   }
 
   function toChatMessage(r: MessageRecord): ChatMessage {
@@ -359,10 +486,17 @@ export const useChatStore = defineStore('chat', () => {
     bindContactEvents,
     loadConversations,
     openConversationWith,
+    openGroupConversation,
     setActive,
+    closeActive,
+    removeConversation,
     loadOlder,
     syncAll,
+    syncConversation,
     sendText,
+    sendImage,
+    sendFile,
+    sendEmoji,
     resend,
     markRead,
     recallMessage,

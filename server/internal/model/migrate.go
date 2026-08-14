@@ -14,5 +14,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&ConversationMember{},
 		&Message{},
 		&LoginSession{},
+		&RedPacket{},
+		&RedPacketRecord{},
 	)
 }

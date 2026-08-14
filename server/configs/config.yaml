@@ -20,3 +20,12 @@ jwt:
   secret: dev-only-secret-change-me
   accessExpireMinutes: 120
   refreshExpireDays: 7
+
+# 性能剖析：默认关闭，仅监听回环地址。
+# 压测时置 enabled: true（或 MW_PPROF_ENABLED=true）后访问 http://127.0.0.1:6060/debug/pprof/
+# mutexRate/blockRate 为 0 表示不采样锁竞争与阻塞（开启有额外开销，按需打开）
+pprof:
+  enabled: false
+  addr: 127.0.0.1:6060
+  mutexRate: 0
+  blockRate: 0

@@ -5,6 +5,7 @@ type UpdateMeReq struct {
 	Avatar    *string `json:"avatar" binding:"omitempty,max=255"`
 	Signature *string `json:"signature" binding:"omitempty,max=128"`
 	Gender    *int8   `json:"gender" binding:"omitempty,min=0,max=2"`
+	Phone     *string `json:"phone" binding:"omitempty"`
 }
 
 type ChangePasswordReq struct {
@@ -16,6 +17,7 @@ type ChangePasswordReq struct {
 type PublicUser struct {
 	ID        uint64 `json:"id"`
 	Username  string `json:"username"`
+	Phone     string `json:"phone"`
 	Nickname  string `json:"nickname"`
 	Avatar    string `json:"avatar"`
 	Gender    int8   `json:"gender"`

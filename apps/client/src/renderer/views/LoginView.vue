@@ -18,7 +18,13 @@ const loginRules: FormRules = {
 }
 
 const registerFormRef = ref<FormInstance>()
-const registerForm = reactive({ username: '', nickname: '', password: '', confirm: '' })
+const registerForm = reactive({
+  username: '',
+  nickname: '',
+  phone: '',
+  password: '',
+  confirm: '',
+})
 const registerRules: FormRules = {
   username: [
     { required: true, message: '请输入账号', trigger: 'blur' },
@@ -27,6 +33,13 @@ const registerRules: FormRules = {
   nickname: [
     { required: true, message: '请输入昵称', trigger: 'blur' },
     { min: 1, max: 32, message: '长度 1-32 个字符', trigger: 'blur' },
+  ],
+  phone: [
+    {
+      validator: (_r, v: string, cb) =>
+        !v || /^1[3-9]\d{9}$/.test(v) ? cb() : cb(new Error('请输入正确的手机号')),
+      trigger: 'blur',
+    },
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
@@ -64,6 +77,7 @@ async function onRegister(): Promise<void> {
     await authApi.register({
       username: registerForm.username,
       nickname: registerForm.nickname,
+      phone: registerForm.phone || undefined,
       password: registerForm.password,
     })
     ElMessage.success('注册成功，请登录')
@@ -90,7 +104,7 @@ async function onRegister(): Promise<void> {
             @submit.prevent="onLogin"
           >
             <el-form-item prop="username">
-              <el-input v-model="loginForm.username" placeholder="账号" size="large" />
+              <el-input v-model="loginForm.username" placeholder="账号 / 手机号" size="large" />
             </el-form-item>
             <el-form-item prop="password">
               <el-input
@@ -128,6 +142,14 @@ async function onRegister(): Promise<void> {
             </el-form-item>
             <el-form-item prop="nickname">
               <el-input v-model="registerForm.nickname" placeholder="昵称" size="large" />
+            </el-form-item>
+            <el-form-item prop="phone">
+              <el-input
+                v-model="registerForm.phone"
+                placeholder="手机号（选填，可用于登录）"
+                size="large"
+                maxlength="11"
+              />
             </el-form-item>
             <el-form-item prop="password">
               <el-input

@@ -19,10 +19,11 @@ import (
 )
 
 var (
-	ErrUsernameExists     = errors.New("username exists")
-	ErrInvalidCredential  = errors.New("invalid credential")
-	ErrInvalidRefresh     = errors.New("invalid refresh token")
-	ErrUserDisabled       = errors.New("user disabled")
+	ErrUsernameExists    = errors.New("username exists")
+	ErrPhoneExists       = errors.New("phone exists")
+	ErrInvalidCredential = errors.New("invalid credential")
+	ErrInvalidRefresh    = errors.New("invalid refresh token")
+	ErrUserDisabled      = errors.New("user disabled")
 )
 
 type Service struct {
@@ -43,7 +44,7 @@ func (s *Service) refreshTTL() time.Duration {
 	return time.Duration(s.jwtCfg.RefreshExpireDays) * 24 * time.Hour
 }
 
-// Register 注册：用户名唯一 + bcrypt 存密码
+// Register 注册：用户名唯一（可选手机号唯一） + bcrypt 存密码
 func (s *Service) Register(ctx context.Context, req RegisterReq) (uint64, error) {
 	var count int64
 	if err := s.db.WithContext(ctx).Model(&model.User{}).Where("username = ?", req.Username).Count(&count).Error; err != nil {
@@ -53,6 +54,19 @@ func (s *Service) Register(ctx context.Context, req RegisterReq) (uint64, error)
 		return 0, ErrUsernameExists
 	}
 
+	var phone *string
+	if req.Phone != "" {
+		var pc int64
+		if err := s.db.WithContext(ctx).Model(&model.User{}).Where("phone = ?", req.Phone).Count(&pc).Error; err != nil {
+			return 0, err
+		}
+		if pc > 0 {
+			return 0, ErrPhoneExists
+		}
+		p := req.Phone
+		phone = &p
+	}
+
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		return 0, err
@@ -60,6 +74,7 @@ func (s *Service) Register(ctx context.Context, req RegisterReq) (uint64, error)
 
 	user := model.User{
 		Username:     req.Username,
+		Phone:        phone,
 		Nickname:     req.Nickname,
 		PasswordHash: string(hash),
 	}
@@ -69,10 +84,12 @@ func (s *Service) Register(ctx context.Context, req RegisterReq) (uint64, error)
 	return user.ID, nil
 }
 
-// Login 登录：校验密码，签发 access/refresh，写登录会话
+// Login 登录：账号或手机号 + 密码，签发 access/refresh，写登录会话
 func (s *Service) Login(ctx context.Context, req LoginReq, ip string) (*TokenResp, error) {
 	var user model.User
-	err := s.db.WithContext(ctx).Where("username = ?", req.Username).First(&user).Error
+	err := s.db.WithContext(ctx).
+		Where("username = ? OR phone = ?", req.Username, req.Username).
+		First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrInvalidCredential
 	}
@@ -173,12 +190,20 @@ func (s *Service) issueTokens(ctx context.Context, user *model.User, device, ip 
 		UserInfo: UserInfo{
 			ID:        user.ID,
 			Username:  user.Username,
+			Phone:     phoneStr(user.Phone),
 			Nickname:  user.Nickname,
 			Avatar:    user.Avatar,
 			Gender:    user.Gender,
 			Signature: user.Signature,
 		},
 	}, nil
+}
+
+func phoneStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func (s *Service) dropSession(ctx context.Context, session *model.LoginSession) {

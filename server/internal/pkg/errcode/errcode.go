@@ -1,6 +1,6 @@
 package errcode
 
-// 业务错误码（事实源：docs/04-接口与协议设计.md 第 4 节）
+// 业务错误码（事实源：docs/03-接口与协议设计.md 第 4 节）
 const (
 	OK                    = 0
 	BadRequest            = 40000
@@ -12,6 +12,9 @@ const (
 	DuplicateMessage      = 40903
 	NotFriend             = 40904
 	NotConversationMember = 40905
+	RedPacketEmpty        = 40906
+	RedPacketGrabbed      = 40907
+	RedPacketExpired      = 40908
 	RateLimited           = 42901
 	Internal              = 50000
 )
@@ -27,6 +30,9 @@ var messages = map[int]string{
 	DuplicateMessage:      "重复消息",
 	NotFriend:             "对方不是你的好友",
 	NotConversationMember: "你不在该会话中",
+	RedPacketEmpty:        "红包已被抢完",
+	RedPacketGrabbed:      "你已领取过该红包",
+	RedPacketExpired:      "红包已过期",
 	RateLimited:           "请求过于频繁，请稍后重试",
 	Internal:              "服务器内部错误",
 }
