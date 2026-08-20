@@ -41,7 +41,7 @@
 | 上传 | 图片（≤10MB 白名单）、文件（≤50MB 拦截可执行类型）、随机文件名防路径穿越                                                               |
 | 工程 | 优雅关闭、连接池、Redis 限流、结构化日志、AutoMigrate                                                                                  |
 
-**质量状态**：32 项服务端单元测试在 `-race` 下全部通过（group 6 项、upload 8 项、redpacket 12 项、conversation 6 项），`go vet`、ESLint、`vue-tsc` 零告警。其中红包并发测试以 200 goroutine 同时争抢，直接覆盖并发路径；连接层（Hub / 读写 goroutine）无测试覆盖，其正确性由代码审查与 `gorilla/websocket` 使用约定保证。
+**质量状态**：39 项服务端单元测试在 `-race` 下全部通过（redpacket 12 项、conversation 8 项、upload 8 项、group 6 项、friend 4 项、message 1 项），`go vet`、ESLint、`vue-tsc` 零告警。其中红包并发测试以 200 goroutine 同时争抢，直接覆盖并发路径；连接层（Hub / 读写 goroutine）无测试覆盖，其正确性由代码审查与 `gorilla/websocket` 使用约定保证。
 
 ## 文档索引
 
@@ -52,8 +52,9 @@
 | [docs/03-接口与协议设计.md](docs/03-接口与协议设计.md) | REST API 清单、WebSocket 事件协议、错误码                                                                      |
 | [docs/04-开发计划.md](docs/04-开发计划.md)             | 里程碑、任务拆解、工程规范                                                                                     |
 | [docs/05-压测报告.md](docs/05-压测报告.md)             | **压测方法、实测数据、超发对照实验、数据清理、复现步骤**                                                       |
+| [docs/06-面试准备手册.md](docs/06-面试准备手册.md)     | **面试向速查**：项目自述、后端原理串讲（协议/Go/并发/网络）、深挖技术点、踩坑实录、AI 协作方法论、追问速查表   |
 
-想快速了解本项目，只读 [docs/01-项目系统架构.md](docs/01-项目系统架构.md) 即可，其余三份是它的细节支撑。
+想快速了解本项目，只读 [docs/01-项目系统架构.md](docs/01-项目系统架构.md) 即可，其余几份是它的细节支撑与场景化延伸。
 
 ## 目录结构
 
